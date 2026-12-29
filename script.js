@@ -1007,108 +1007,225 @@ document.addEventListener('DOMContentLoaded', function () {
 
 
 
-// Дні тисжня
-document.addEventListener('DOMContentLoaded', function () {
-    const currentDate = new Date();
-    const currentDay = currentDate.getDay(); // Поточний день тижня (0 - неділя, ..., 6 - субота)
-    const currentHour = currentDate.getHours();
-    const currentMinutes = currentDate.getMinutes();
+// === ГРАФІК ЗАМОВЛЕНЬ ===
+// Години та вихідні міняються у файлі grafik.txt у цьому ж репозиторії, а не тут.
+// Після зміни grafik.txt посилання на скрипт у Webflow оновлювати не треба.
+(function () {
+    const SCHEDULE_URLS = [
+        'https://raw.githubusercontent.com/VladBobyk/ProMeat/main/grafik.txt',
+        'https://cdn.jsdelivr.net/gh/VladBobyk/ProMeat@main/grafik.txt'
+    ];
 
-    const toppingsBlock = document.querySelector('.toppings_block');
-    const productContent = document.querySelectorAll('.product_content');
+    // Запасний графік: працює, поки grafik.txt завантажується або якщо він недоступний
+    const FALLBACK_SCHEDULE = `
+        Щодня: 10:00-20:15
+        Передзвонити: за графіком
+        31.12.2026: 10:00-17:00
+        01.01.2027: закрито
+        02.01.2027: 12:00-20:15
+    `;
 
-    // Робочий графік: старт і кінець часу (вказано у форматі [години, хвилини])
-    const workingHoursStart = [10, 00]; // Початок: 10:00
-    const workingHoursEnd = [20, 15]; // Кінець: 20:15
+    const CHECK_EVERY = 15 * 1000;       // як часто перевіряти, чи не час закрити або відкрити
+    const RELOAD_EVERY = 5 * 60 * 1000;  // як часто перечитувати grafik.txt на відкритій сторінці
+    const DAY = 24 * 60 * 60 * 1000;
 
-    let nextAvailableDay = new Date(currentDate); // Початково припускаємо, що доступний день — сьогодні
+    const WEEKDAYS = ['Неділя', 'Понеділок', 'Вівторок', 'Середа', 'Четвер', 'П’ятниця', 'Субота'];
+    const MONTHS = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня'];
 
-    // Логіка визначення наступного доступного дня
-    if (currentDay === 6 && (currentHour > workingHoursEnd[0] || (currentHour === workingHoursEnd[0] && currentMinutes >= workingHoursEnd[1]))) {
-        // Якщо сьогодні субота і час після 15:30, наступний доступний день — понеділок
-        nextAvailableDay.setDate(currentDate.getDate() + 2);
-    } else if (currentHour > workingHoursEnd[0] || (currentHour === workingHoursEnd[0] && currentMinutes >= workingHoursEnd[1])) {
-        // Якщо зараз після 15:30, замовлення доступне завтра
-        nextAvailableDay.setDate(currentDate.getDate() + 1);
+    let schedule = parseSchedule(FALLBACK_SCHEDULE);
+
+    // --- Читання графіка ---
+
+    function parseHours(value) {
+        if (/^(закрито|вихідний)$/i.test(value)) return null;
+
+        const match = value.match(/^(?:з\s*)?(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|–|—|до|по)\s*(\d{1,2})(?:[:.](\d{2}))?$/i);
+        if (!match) return undefined;
+
+        const start = Number(match[1]) * 60 + Number(match[2] || 0);
+        const end = Number(match[3]) * 60 + Number(match[4] || 0);
+        return start < end && end <= 24 * 60 ? { start: start, end: end } : undefined;
     }
 
-    if (toppingsBlock && productContent) {
-        // Перевірка, чи зараз у робочий час
-        if (
-            (currentHour > workingHoursStart[0] || (currentHour === workingHoursStart[0] && currentMinutes >= workingHoursStart[1])) &&
-            (currentHour < workingHoursEnd[0] || (currentHour === workingHoursEnd[0] && currentMinutes < workingHoursEnd[1]))
-        ) {
-            // Показуємо блок з топінгами
-            toppingsBlock.style.display = 'block';
-            hideInformationBlock();
-        } else {
-            // Ховаємо блок з топінгами
-            toppingsBlock.style.display = 'none';
+    function parseSchedule(text) {
+        const result = { daily: undefined, days: {}, callbackAlways: false };
 
-            // Визначення, чи замовлення можливе сьогодні
-            const isToday =
-                nextAvailableDay.toDateString() === currentDate.toDateString() &&
-                (currentHour < workingHoursStart[0] || (currentHour === workingHoursStart[0] && currentMinutes < workingHoursStart[1]));
+        text.split(/\r?\n/).forEach(function (rawLine) {
+            const line = rawLine.replace(/#.*/, '').trim();
+            if (!line) return;
 
-            showInformationBlock(isToday ? 'today' : 'next', nextAvailableDay);
+            const parts = line.match(/^(щодня|передзвонити|[\d.]+)\s*:?\s*(.*)$/i) || [];
+            const key = (parts[1] || '').toLowerCase();
+            const value = parts[2] || '';
+            const date = key.match(/^(\d{1,2})\.(\d{1,2})(?:\.(\d{4}))?$/);
+
+            if (key === 'передзвонити' && /^(за графіком|завжди)$/i.test(value)) {
+                result.callbackAlways = /^завжди$/i.test(value);
+                return;
+            }
+
+            const hours = parseHours(value);
+            if (hours !== undefined && key === 'щодня') {
+                result.daily = hours;
+            } else if (hours !== undefined && date) {
+                // Дата без року (наприклад, 01.01) діє щороку
+                result.days[dayKey(Number(date[1]), Number(date[2]), date[3])] = hours;
+            } else {
+                console.error('grafik.txt: не вдалося прочитати рядок «' + line + '»');
+            }
+        });
+
+        if (result.daily === undefined) throw new Error('grafik.txt: немає правильного рядка «Щодня: 10:00-20:15»');
+        return result;
+    }
+
+    function dayKey(day, month, year) {
+        return day + '.' + month + (year ? '.' + year : '');
+    }
+
+    async function loadSchedule() {
+        for (const url of SCHEDULE_URLS) {
+            const controller = new AbortController();
+            const timer = setTimeout(function () { controller.abort(); }, 4000);
+            try {
+                const response = await fetch(url, { cache: 'no-cache', signal: controller.signal });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                schedule = parseSchedule(await response.text());
+                render();
+                return;
+            } catch (error) {
+                console.error('Не вдалося завантажити графік:', url, error);
+            } finally {
+                clearTimeout(timer);
+            }
         }
     }
 
-    function hideInformationBlock() {
-        const informationBlock = document.querySelector('.information-block');
-        if (informationBlock) {
-            informationBlock.style.display = 'none';
+    // --- Чи відкрито зараз ---
+
+    // Поточний час у Києві, незалежно від годинникового поясу відвідувача
+    const kyivClock = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/Kiev', hourCycle: 'h23',
+        year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric'
+    });
+
+    function kyivNow() {
+        const now = {};
+        kyivClock.formatToParts(new Date()).forEach(function (part) { now[part.type] = Number(part.value); });
+        return { today: Date.UTC(now.year, now.month - 1, now.day), minutes: now.hour * 60 + now.minute };
+    }
+
+    function hoursFor(timestamp) {
+        const date = new Date(timestamp);
+        const day = date.getUTCDate();
+        const month = date.getUTCMonth() + 1;
+        const exact = dayKey(day, month, date.getUTCFullYear());
+        const yearly = dayKey(day, month);
+
+        if (exact in schedule.days) return schedule.days[exact];
+        if (yearly in schedule.days) return schedule.days[yearly];
+        return schedule.daily;
+    }
+
+    // Повертає null, якщо замовлення відкриті, або текст, коли повертатися
+    function closedUntil() {
+        const now = kyivNow();
+        const today = hoursFor(now.today);
+        if (today && now.minutes >= today.start && now.minutes < today.end) return null;
+
+        for (let offset = 0; offset <= 60; offset++) {
+            const timestamp = now.today + offset * DAY;
+            const hours = hoursFor(timestamp);
+            if (!hours || (offset === 0 && now.minutes >= hours.end)) continue;
+
+            const date = new Date(timestamp);
+            const dayName = offset === 0 ? 'Сьогодні'
+                : offset === 1 ? 'Завтра'
+                : WEEKDAYS[date.getUTCDay()] + ', ' + date.getUTCDate() + ' ' + MONTHS[date.getUTCMonth()] + ',';
+            return dayName + ' з ' + formatTime(hours.start) + ' до ' + formatTime(hours.end);
+        }
+        return 'Скоро відкриємось';
+    }
+
+    function formatTime(minutes) {
+        return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
+    }
+
+    // --- Що бачить відвідувач ---
+
+    function setNotice(parent, before, message, until) {
+        let notice = parent.querySelector(':scope > .information-block');
+        if (!until) {
+            if (notice) notice.remove();
+            return;
+        }
+        if (!notice) {
+            notice = document.createElement('div');
+            notice.className = 'information-block';
+            parent.insertBefore(notice, before);
+        }
+        const html = '<p class="description_black information-block_text">' + message +
+            '<br><strong class="bold-text">' + until + '</strong></p>';
+        if (notice.dataset.until !== until) {
+            notice.dataset.until = until;
+            notice.innerHTML = html;
         }
     }
 
-    function showInformationBlock(type, nextAvailableDay) {
-        const daysOfWeekUA = ['Неділя', 'Понеділок', 'Вівторок', 'Середа', 'Четвер', 'П’ятниця', 'Субота'];
-        const nextDayOfWeek = daysOfWeekUA[nextAvailableDay.getDay()];
-        const startTime = `${workingHoursStart[0].toString().padStart(2, '0')}:${workingHoursStart[1].toString().padStart(2, '0')}`;
-        const endTime = `${workingHoursEnd[0].toString().padStart(2, '0')}:${workingHoursEnd[1].toString().padStart(2, '0')}`;
-        let informationText;
+    function render() {
+        const until = closedUntil();
+        const callbackUntil = schedule.callbackAlways ? null : until;
 
-        if (type === 'today') {
-           informationText = `Замовлення їжі зараз закрито, будь ласка, повертайтесь до нас: <br><strong class="bold-text">Сьогодні з ${startTime} до ${endTime}</strong>`;
-      } else {
-          informationText = `Замовлення їжі зараз закрито, будь ласка, повертайтесь до нас: <br><strong class="bold-text">${nextDayOfWeek} з ${startTime} до ${endTime}</strong>`;
-     }
-
-        const newInformationBlock = document.createElement('div');
-        newInformationBlock.classList.add('information-block');
-        newInformationBlock.innerHTML = '<p class="description_black information-block_text">' + informationText + '</p>';
-
-        // Вставляємо інформаційний блок в кінець кожного елемента з класом .product_content
-        if (productContent && productContent.length > 0) {
-            productContent.forEach(function (element) {
-                element.appendChild(newInformationBlock.cloneNode(true));
+        // Сторінка товару: додатки, кількість і кнопка «Додати в кошик»
+        const toppingsBlock = document.querySelector('.toppings_block');
+        if (toppingsBlock) {
+            toppingsBlock.style.display = until ? 'none' : 'block';
+            document.querySelectorAll('.product_content').forEach(function (element) {
+                setNotice(element, null, 'Замовлення їжі зараз закрито, будь ласка, повертайтесь до нас:', until);
             });
         }
+
+        // Оформлення замовлення
+        const firstAddress = document.getElementById('first_addres');
+        if (firstAddress) firstAddress.style.display = until ? 'none' : '';
+
+        const submitButton = document.getElementById('submit');
+        if (submitButton) {
+            submitButton.style.opacity = until ? '0.4' : '';
+            submitButton.style.cursor = until ? 'not-allowed' : '';
+            setNotice(submitButton.parentElement, submitButton, 'Замовлення зараз закрито. Кошик збережеться, повертайтесь до нас:', until);
+        }
+
+        // Форма «Передзвонити»
+        document.querySelectorAll('.contact-button_section .container-form_button').forEach(function (container) {
+            container.querySelectorAll('.heading-form, .form-block-2').forEach(function (element) {
+                element.style.display = callbackUntil ? 'none' : '';
+            });
+            setNotice(container, null, 'Зараз ми не можемо передзвонити, будь ласка, повертайтесь до нас:', callbackUntil);
+        });
     }
-});
 
+    // Не дає надіслати замовлення чи номер після закриття, навіть якщо сторінка відкрита давно
+    document.addEventListener('click', function (event) {
+        const button = event.target.closest && event.target.closest('#submit, .contact-button_section .button-form');
+        if (!button || !closedUntil()) return;
+        if (button.id !== 'submit' && schedule.callbackAlways) return;
 
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        render();
+    }, true);
 
-// Приховати адресу
-  function toggleFirstAddressVisibility() {
-    const element = document.getElementById("first_addres");
-    if (!element) return;
-
-    const now = new Date();
-    const currentMinutes = now.getHours() * 60 + now.getMinutes();
-
-    const startMinutes = 10 * 60;      // 11:00
-    const endMinutes = 20 * 60 + 15;   // 20:15  
-
-    if (currentMinutes >= startMinutes && currentMinutes <= endMinutes) {
-      element.style.display = "";
-    } else {
-      element.style.display = "none";
-    }
-  }
-
-  // Виклик функції при завантаженні сторінки
-  window.addEventListener("DOMContentLoaded", toggleFirstAddressVisibility);
-
-  // Оновлення кожну хвилину, якщо користувач довго на сторінці
-  setInterval(toggleFirstAddressVisibility, 60000);
+    document.addEventListener('DOMContentLoaded', function () {
+        render();
+        loadSchedule();
+        setInterval(render, CHECK_EVERY);
+        setInterval(loadSchedule, RELOAD_EVERY);
+    });
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) {
+            render();
+            loadSchedule();
+        }
+    });
+})();
