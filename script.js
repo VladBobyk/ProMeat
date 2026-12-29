@@ -204,6 +204,8 @@ function addToCart() {
     var quantityInput = $('#quantity_card'); // Main product page quantity input
     var burgerQuantity = quantityInput.val();
     var packaging = $('.product_title').not('.product_title-slider_test').attr('packaging');
+    // packaging-once="true" поруч із packaging: упаковка один раз на товар, незалежно від кількості чи ваги
+    var packagingOnce = $('.product_title').not('.product_title-slider_test').attr('packaging-once') === 'true';
     
     // Safety check - ensure we're getting the right elements
     if (!$productPrice.length || !burgerName || !quantityInput.length) {
@@ -243,6 +245,7 @@ function addToCart() {
             quantity: burgerQuantity,
             pricePerUnit: burgerPricePerUnit,
             packaging: packaging || '0',
+            packagingOnce: packagingOnce,
             isWeightBased: isWeightBased,
             weightStep: weightStep,
             minWeight: minWeight,
@@ -286,6 +289,7 @@ function addSliderProductToCart(button) {
     var minWeight = parseInt(productPriceElement.attr('min-weight')) || weightStep;
     var referenceWeight = parseInt(productPriceElement.attr('reference-weight')) || 100;
     var packaging = productPriceElement.attr('packaging') || '0';
+    var packagingOnce = productPriceElement.attr('packaging-once') === 'true';
 
     var quantity = isWeightBased ? minWeight : 1;
     var unitLabel = isWeightBased ? 'г' : 'шт';
@@ -309,6 +313,7 @@ function addSliderProductToCart(button) {
             quantity: quantity,
             pricePerUnit: productPrice,
             packaging: packaging,
+            packagingOnce: packagingOnce,
             isWeightBased: isWeightBased,
             weightStep: weightStep,
             minWeight: minWeight,
@@ -352,7 +357,7 @@ function createCartItemHTML(config) {
         <div class="cart-item ${config.isWeightBased ? 'weight-based-item' : ''}" 
             data-item-id="${config.itemId}" 
             data-initial-price="${config.pricePerUnit}" 
-            data-packaging="${config.packaging}"
+            data-packaging="${config.packaging}" ${config.packagingOnce ? 'data-packaging-once="true"' : ''}
             ${config.isWeightBased ? `data-weight-based="true" data-reference-weight="${config.referenceWeight}" data-weight-step="${config.weightStep}" data-min-weight="${config.minWeight}"` : ''}>
             <div class="cart-items_left">
                 <img class="burger-image" src="${config.image}" alt="${config.name}">
@@ -576,7 +581,9 @@ function updateCartTotal() {
         var packagingPrice = parseInt($item.data('packaging')) || 0;
         
         var isWeightBased = $item.data('weight-based') === true;
-        if (isWeightBased) {
+        if ($item.data('packaging-once') === true) {
+            packagingTotal += packagingPrice;
+        } else if (isWeightBased) {
             var weightStep = parseInt($item.data('weight-step')) || 100;
             var packagingFactor = Math.ceil(quantity / weightStep);
             packagingTotal += packagingPrice * packagingFactor;
