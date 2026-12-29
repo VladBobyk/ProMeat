@@ -1162,6 +1162,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!notice) {
             notice = document.createElement('div');
             notice.className = 'information-block';
+            if (before) notice.style.marginBottom = '12px';
             parent.insertBefore(notice, before);
         }
         const html = '<p class="description_black information-block_text">' + message +
